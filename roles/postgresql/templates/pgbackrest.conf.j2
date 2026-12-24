@@ -1,0 +1,32 @@
+{{ ansible_managed | comment }}
+
+[global]
+repo1-type={{ calopsys_postgresql_pgbackrest_repo_type }}
+{% if calopsys_postgresql_pgbackrest_repo_type == 's3' %}
+repo1-s3-endpoint={{ calopsys_postgresql_pgbackrest_s3_endpoint }}
+repo1-s3-region={{ calopsys_postgresql_pgbackrest_s3_region }}
+repo1-s3-bucket={{ calopsys_postgresql_pgbackrest_s3_bucket }}
+repo1-s3-key={{ calopsys_postgresql_pgbackrest_s3_accesskey }}
+repo1-s3-key-secret={{ calopsys_postgresql_pgbackrest_s3_secretkey }}
+repo1-s3-uri-style={{ calopsys_postgresql_pgbackrest_s3_uri_style }}
+{% if not calopsys_postgresql_pgbackrest_s3_verify_tls %}
+repo1-storage-verify-tls=n
+{% endif %}
+{% endif %}
+repo1-path={{ calopsys_postgresql_pgbackrest_repo_path }}
+repo1-retention-full={{ calopsys_postgresql_pgbackrest_retention_full }}
+process-max={{ calopsys_postgresql_pgbackrest_process_max }}
+start-fast=y
+delta=y
+log-level-console=info
+log-level-file=info
+lock-path=/var/lib/postgresql/pgbackrest
+{% for name, value in calopsys_postgresql_pgbackrest_options.items() %}
+{{ name }}={{ ('y' if value else 'n') if value is boolean else value }}
+{% endfor %}
+
+[{{ calopsys_postgresql_pgbackrest_stanza }}]
+pg1-path=/var/lib/postgresql/{{ calopsys_postgresql_version }}/main
+pg1-port={{ calopsys_postgresql_port }}
+pg1-socket-path=/var/run/postgresql
+pg1-user=postgres

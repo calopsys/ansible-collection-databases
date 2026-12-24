@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+{{ ansible_managed | comment }}
+set -euo pipefail
+
+webhook={{ calopsys_postgresql_pgbackrest_alert_mattermost_webhook | quote }}
+unit="${1:?Usage: pgbackrest-alert.sh UNIT}"
+
+export ALERT_HOST="$(hostname -f)"
+export ALERT_UNIT="${unit}"
+export ALERT_STATUS="$(systemctl show --property=Result,ExecMainStatus "${unit}" | tr '\n' ' ')"
+export ALERT_LOG="$(journalctl --unit "${unit}" --lines 10 --no-pager || true)"
+
+payload="$(python3 -c '
+import json, os
+print(json.dumps({
+    "priority": {"priority": "important"},
+    "attachments": [{
+        "color": "#FFDE21",
+        "title": "Backup error on " + os.environ["ALERT_HOST"] + ".",
+        "text": "The unit " + os.environ["ALERT_UNIT"] + " failed. " + os.environ["ALERT_STATUS"],
+        "fields": [{
+            "short": False,
+            "title": "Last journal lines",
+            "value": "```\n" + os.environ["ALERT_LOG"] + "\n```",
+        }],
+    }],
+}))
+')"
+
+# The configuration on stdin keeps the webhook out of the process list.
+printf 'url = "%s"\n' "${webhook}" | curl -fsS --config - -X POST -H 'Content-Type: application/json' --data-binary "${payload}"

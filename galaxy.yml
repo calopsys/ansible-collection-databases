@@ -1,0 +1,30 @@
+---
+namespace: calopsys
+name: databases
+readme: README.md
+authors:
+  - Calopsys <tech@calopsys.fr>
+license_file: 'LICENSE'
+repository: https://github.com/calopsys/ansible-collection-databases
+issues: https://github.com/calopsys/ansible-collection-databases/issues
+documentation: https://github.com/calopsys/ansible-collection-databases
+homepage: https://www.calopsys.fr
+tags: ['linux', 'database', 'postgresql']
+
+# changeme
+version: 0.0.1
+description: Installs, manages and configures databases on Debian systems.
+dependencies:
+  community.postgresql: ">=5.1.0,<6.0.0"
+  community.general: ">=14.0.0,<15.0.0"
+  ansible.posix: ">=2.2.0,<3.0.0"
+build_ignore:
+  - .gitignore
+  - .ansible-lint
+  - .github
+  - build
+  - changelogs/fragments
+  - extensions
+  - Makefile
+  - AGENTS.md
+  - CONTRIBUTING.md

@@ -1,0 +1,205 @@
+---
+- name: "Determine the repmgr node data."
+  ansible.builtin.set_fact:
+    calopsys_postgresql_repmgr_node: >-
+      {{ calopsys_postgresql_repmgr_nodes | selectattr('name', 'equalto', inventory_hostname) | first }}
+    calopsys_postgresql_repmgr_node_address: >-
+      {{ (calopsys_postgresql_repmgr_nodes | selectattr('name', 'equalto', inventory_hostname) | first).address
+         | default(inventory_hostname, true) }}
+    calopsys_postgresql_repmgr_addresses: >-
+      {%- set ns = namespace(addresses=[]) -%}
+      {%- for node in calopsys_postgresql_repmgr_nodes -%}
+      {%- set ns.addresses = ns.addresses + [node.address | default(node.name, true)] -%}
+      {%- endfor -%}
+      {{ ns.addresses }}
+
+- name: "Read the repmgrd service state."
+  ansible.builtin.systemd_service:
+    name: "repmgrd@{{ calopsys_postgresql_version }}-main"
+  check_mode: false
+  failed_when: false
+  register: calopsys_postgresql_repmgrd_state
+
+- name: "Configure repmgr."
+  ansible.builtin.template:
+    src: "{{ calopsys_postgresql_repmgr_config_template }}"
+    dest: "/etc/repmgr.conf"
+    owner: postgres
+    group: postgres
+    mode: "0640"
+  notify:
+    - "warn repmgr.conf changed"
+    - "reload repmgrd"
+
+- name: "Configure the repmgr sudoers rule."
+  ansible.builtin.template:
+    src: "sudoers-postgres.j2"
+    dest: "/etc/sudoers.d/postgres-repmgr"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "/usr/sbin/visudo -cf %s"
+
+- name: "Configure the repmgr .pgpass file."
+  ansible.builtin.template:
+    src: "pgpass.j2"
+    dest: "/var/lib/postgresql/.pgpass"
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  no_log: true
+  diff: false
+
+- name: "Configure the pgmanage settings."
+  ansible.builtin.template:
+    src: "pgmanage.conf.j2"
+    dest: "/etc/pgmanage.conf"
+    owner: root
+    group: root
+    mode: "0640"
+
+- name: "Deploy the pgmanage script."
+  ansible.builtin.copy:
+    src: "pgmanage.sh"
+    dest: "{{ calopsys_postgresql_pgmanage_path }}"
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: "Import repmgr_ssh.yml."
+  ansible.builtin.import_tasks: "repmgr_ssh.yml"
+
+# A DNS name in pg_hba.conf needs a working reverse DNS for the client address.
+- name: "Configure the repmgr pg_hba rules."
+  community.postgresql.postgresql_pg_hba:
+    dest: "/etc/postgresql/{{ calopsys_postgresql_version }}/main/pg_hba.conf"
+    contype: host
+    databases: "{{ item.1.databases }}"
+    users: "{{ calopsys_postgresql_repmgr_user }}"
+    address: >-
+      {{ item.0 ~ '/32' if item.0 is match('^[0-9]+(\.[0-9]+){3}$')
+         else item.0 ~ '/128' if ':' in item.0
+         else item.0 }}
+    method: scram-sha-256
+    state: present
+  loop: >-
+    {{ calopsys_postgresql_repmgr_addresses | product([
+      {'databases': calopsys_postgresql_repmgr_database},
+      {'databases': 'replication'}
+    ]) }}
+  loop_control:
+    label: "{{ item.0 }}/{{ item.1.databases }}"
+  notify: "systemctl reload postgresql"
+
+- name: "Create the repmgr role."
+  when: calopsys_postgresql_is_primary
+  community.postgresql.postgresql_user:
+    name: "{{ calopsys_postgresql_repmgr_user }}"
+    password: "{{ calopsys_postgresql_repmgr_password }}"
+    role_attr_flags: "SUPERUSER,LOGIN"
+    login_unix_socket: "/var/run/postgresql"
+    login_port: "{{ calopsys_postgresql_port }}"
+    state: present
+  become: true
+  become_user: postgres
+  no_log: true
+
+- name: "Create the repmgr database."
+  when: calopsys_postgresql_is_primary
+  community.postgresql.postgresql_db:
+    name: "{{ calopsys_postgresql_repmgr_database }}"
+    owner: "{{ calopsys_postgresql_repmgr_user }}"
+    login_unix_socket: "/var/run/postgresql"
+    login_port: "{{ calopsys_postgresql_port }}"
+    state: present
+  become: true
+  become_user: postgres
+
+- name: "Create the repmgrd drop-in directory."
+  ansible.builtin.file:
+    path: "/etc/systemd/system/repmgrd@.service.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# The Debian unit lacks Type=forking, and its condition checks /etc/repmgr/%i/repmgr.conf, which the role does not use.
+- name: "Configure the repmgrd unit override."
+  ansible.builtin.template:
+    src: "repmgrd-override.conf.j2"
+    dest: "/etc/systemd/system/repmgrd@.service.d/calopsys.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - "systemctl daemon-reload"
+    - "restart repmgrd"
+
+- name: "Flush the handlers before the repmgrd service tasks."
+  ansible.builtin.meta: flush_handlers
+
+- name: "Unmask and enable the repmgrd instance."
+  when: calopsys_postgresql_repmgr_failover == 'automatic'
+  ansible.builtin.systemd_service:
+    name: "repmgrd@{{ calopsys_postgresql_version }}-main"
+    masked: false
+    enabled: true
+  register: calopsys_postgresql_repmgrd_instance_enable
+  failed_when:
+    - calopsys_postgresql_repmgrd_instance_enable is failed
+    - not (ansible_check_mode and 'Could not find' in calopsys_postgresql_repmgrd_instance_enable.msg | default(''))
+
+- name: "Check that this node is registered in repmgr."
+  when: calopsys_postgresql_repmgr_failover == 'automatic'
+  ansible.builtin.command:
+    argv:
+      - psql
+      - --no-psqlrc
+      - --tuples-only
+      - --no-align
+      - --port={{ calopsys_postgresql_port }}
+      - --dbname={{ calopsys_postgresql_repmgr_database }}
+      - --command=select count(*) from repmgr.nodes where node_id = {{ calopsys_postgresql_repmgr_node.node_id | int }} and active
+  become: true
+  become_user: postgres
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: calopsys_postgresql_repmgr_registered
+
+# A peer counts as primary only with a repmgr.nodes table: a fresh node runs a throwaway primary. An unreachable peer counts as not primary.
+- name: "Probe the other nodes for a primary."
+  when: calopsys_postgresql_repmgr_failover == 'automatic'
+  ansible.builtin.command:
+    argv:
+      - psql
+      - -XtAc
+      - "select (to_regclass('repmgr.nodes') is not null) and not pg_is_in_recovery()"
+      - >-
+        host={{ item.address | default(item.name, true) }} port={{ calopsys_postgresql_port }}
+        user={{ calopsys_postgresql_repmgr_user }} dbname={{ calopsys_postgresql_repmgr_database }} connect_timeout=5
+  loop: "{{ calopsys_postgresql_repmgr_nodes | rejectattr('name', 'equalto', inventory_hostname) | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  become: true
+  become_user: postgres
+  environment:
+    PGPASSFILE: /var/lib/postgresql/.pgpass
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: calopsys_postgresql_repmgr_peer_probe
+
+# A primary with another primary in the cluster is a stale former primary: repmgrd must not manage it.
+- name: "Start the repmgrd instance."
+  when:
+    - calopsys_postgresql_repmgr_failover == 'automatic'
+    - calopsys_postgresql_repmgr_registered.stdout | default('') | trim == '1'
+    - not calopsys_postgresql_needs_restart | default(false) | bool
+    - >-
+      calopsys_postgresql_recovery_probe.stdout | default('') | trim == 't'
+      or (calopsys_postgresql_is_primary
+      and calopsys_postgresql_repmgr_peer_probe.results | map(attribute='stdout', default='') | map('trim') | select('equalto', 't') | list | length == 0)
+  ansible.builtin.systemd_service:
+    name: "repmgrd@{{ calopsys_postgresql_version }}-main"
+    state: started

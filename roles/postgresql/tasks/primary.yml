@@ -1,0 +1,26 @@
+---
+# The server still listens on the old port until the restart, so the database writes must wait.
+- name: "Determine the primary state in standalone mode."
+  when: calopsys_postgresql_mode == 'standalone'
+  ansible.builtin.set_fact:
+    calopsys_postgresql_is_primary: >-
+      {{ not (calopsys_postgresql_needs_restart | default(false)
+      and calopsys_postgresql_running_port | default(calopsys_postgresql_port) | int != calopsys_postgresql_port | int) }}
+
+- name: "Probe the PostgreSQL recovery state."
+  when: calopsys_postgresql_mode == 'repmgr'
+  ansible.builtin.command: "psql -p {{ calopsys_postgresql_port }} -XtAc 'select pg_is_in_recovery()'"
+  become: true
+  become_user: postgres
+  changed_when: false
+  failed_when: false
+  # A read-only probe: in check mode, every node would count as not primary.
+  check_mode: false
+  register: calopsys_postgresql_recovery_probe
+
+# A server that is down counts as not primary: the configuration converges, and the database writes skip.
+# A fresh node is not in recovery, so it counts as primary until pgmanage init-standby replaces its data.
+- name: "Determine the primary state in repmgr mode."
+  when: calopsys_postgresql_mode == 'repmgr'
+  ansible.builtin.set_fact:
+    calopsys_postgresql_is_primary: "{{ calopsys_postgresql_recovery_probe.rc == 0 and calopsys_postgresql_recovery_probe.stdout | trim == 'f' }}"

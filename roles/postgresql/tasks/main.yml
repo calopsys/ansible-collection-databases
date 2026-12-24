@@ -1,0 +1,40 @@
+---
+- name: "Import validate.yml."
+  ansible.builtin.import_tasks: "validate.yml"
+  tags: ["always"]
+
+- name: "Import install.yml."
+  ansible.builtin.import_tasks: "install.yml"
+  tags: ["calopsys_postgresql_install"]
+
+- name: "Import configure.yml."
+  ansible.builtin.import_tasks: "configure.yml"
+  tags: ["calopsys_postgresql_configure"]
+
+- name: "Import services.yml."
+  ansible.builtin.import_tasks: "services.yml"
+  tags: ["calopsys_postgresql_services"]
+
+# Every later task needs calopsys_postgresql_is_primary, whatever tags the caller selects.
+- name: "Import primary.yml."
+  ansible.builtin.import_tasks: "primary.yml"
+  tags: ["always"]
+
+- name: "Import pgbackrest.yml."
+  when: calopsys_postgresql_pgbackrest_enabled
+  ansible.builtin.import_tasks: "pgbackrest.yml"
+  tags: ["calopsys_postgresql_pgbackrest"]
+
+- name: "Import pgbackrest_absent.yml."
+  when: not calopsys_postgresql_pgbackrest_enabled
+  ansible.builtin.import_tasks: "pgbackrest_absent.yml"
+  tags: ["calopsys_postgresql_pgbackrest"]
+
+- name: "Import repmgr.yml."
+  when: calopsys_postgresql_mode == 'repmgr'
+  ansible.builtin.import_tasks: "repmgr.yml"
+  tags: ["calopsys_postgresql_repmgr"]
+
+- name: "Import provisioning.yml."
+  ansible.builtin.import_tasks: "provisioning.yml"
+  tags: ["calopsys_postgresql_provisioning"]

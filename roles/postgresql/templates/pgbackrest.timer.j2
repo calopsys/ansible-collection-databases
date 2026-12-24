@@ -1,0 +1,11 @@
+{{ ansible_managed | comment }}
+[Unit]
+Description=Run pgbackrest {{ item.name }} backup
+
+[Timer]
+OnCalendar={{ item.calendar }}
+Persistent=true
+Unit=pgbackrest-backup@{{ item.name }}.service
+
+[Install]
+WantedBy=timers.target

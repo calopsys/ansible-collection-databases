@@ -1,0 +1,15 @@
+{{ ansible_managed | comment }}
+[Unit]
+Description=pgbackrest %i backup
+After=network-online.target postgresql@{{ calopsys_postgresql_version }}-main.service
+Wants=network-online.target
+{% if calopsys_postgresql_pgbackrest_alert_enabled %}
+OnFailure=pgbackrest-alert@%n.service
+{% endif %}
+
+[Service]
+Type=oneshot
+User=postgres
+# Exit 255 on a connection error so that systemd reports a failure. Exit 1 on a standby so that systemd skips the run.
+ExecCondition=/bin/sh -c 'r=$$(psql -p {{ calopsys_postgresql_port }} -d postgres -XtAc "select pg_is_in_recovery()") || exit 255; test "$$r" = f'
+ExecStart=/usr/bin/pgbackrest --type=%i --stanza={{ calopsys_postgresql_pgbackrest_stanza }} backup

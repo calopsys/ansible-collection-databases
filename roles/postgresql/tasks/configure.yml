@@ -1,0 +1,32 @@
+---
+- name: "Deploy the PostgreSQL configuration."
+  ansible.builtin.template:
+    src: "{{ calopsys_postgresql_config_template }}"
+    dest: "/etc/postgresql/{{ calopsys_postgresql_version }}/main/conf.d/calopsys.conf"
+    owner: postgres
+    group: postgres
+    mode: "0640"
+  notify: "systemctl reload postgresql"
+
+- name: "Check that the pg_hba file exists."
+  ansible.builtin.stat:
+    path: "/etc/postgresql/{{ calopsys_postgresql_version }}/main/pg_hba.conf"
+  register: calopsys_postgresql_pg_hba_file
+
+- name: "Configure the pg_hba rules."
+  when: not ansible_check_mode or calopsys_postgresql_pg_hba_file.stat.exists
+  community.postgresql.postgresql_pg_hba:
+    dest: "/etc/postgresql/{{ calopsys_postgresql_version }}/main/pg_hba.conf"
+    contype: "{{ item.type }}"
+    databases: "{{ item.databases | default('all') }}"
+    users: "{{ item.users | default('all') }}"
+    address: "{{ item.address | default(omit) }}"
+    method: "{{ item.method }}"
+    options: "{{ item.options | default(omit) }}"
+    state: present
+  loop: "{{ calopsys_postgresql_hba_rules }}"
+  loop_control:
+    label: "{{ item.type }}/{{ item.databases | default('all') }}/{{ item.users | default('all') }}"
+  diff: false
+  no_log: "{{ calopsys_postgresql_hba_rules | selectattr('options', 'defined') | list | length > 0 }}"
+  notify: "systemctl reload postgresql"

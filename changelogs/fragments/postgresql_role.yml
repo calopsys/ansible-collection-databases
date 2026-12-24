@@ -1,0 +1,4 @@
+---
+major_changes:
+  - postgresql - added the postgresql role.
+  - postgresql - added optional automatic failover with repmgrd (``calopsys_postgresql_repmgr_failover``).

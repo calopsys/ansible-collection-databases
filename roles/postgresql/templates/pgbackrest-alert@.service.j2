@@ -1,0 +1,9 @@
+{{ ansible_managed | comment }}
+[Unit]
+Description=pgbackrest alert for %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pgbackrest-alert.sh %i

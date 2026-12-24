@@ -1,0 +1,134 @@
+---
+- name: "Create the PostgreSQL roles."
+  when:
+    - calopsys_postgresql_users | length > 0
+    - calopsys_postgresql_is_primary
+  community.postgresql.postgresql_user:
+    name: "{{ item.name }}"
+    password: "{{ item.password | default(omit) }}"
+    role_attr_flags: "{{ item.role_attr_flags | default('LOGIN') }}"
+    conn_limit: "{{ item.conn_limit | default(omit) }}"
+    expires: "{{ item.expires | default(omit) }}"
+    login_unix_socket: /var/run/postgresql
+    login_port: "{{ calopsys_postgresql_port }}"
+    state: present
+  become: true
+  become_user: postgres
+  loop: "{{ calopsys_postgresql_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+
+# The running server keeps the old locale archive mapped, so it needs a restart before CREATE DATABASE uses a new locale.
+- name: "Generate the locales of the databases."
+  when: calopsys_postgresql_databases | length > 0
+  community.general.locale_gen:
+    name: "{{ item }}"
+    state: present
+  loop: "{{ ((calopsys_postgresql_databases | selectattr('lc_collate', 'defined') | map(attribute='lc_collate') | list)
+    + (calopsys_postgresql_databases | selectattr('lc_ctype', 'defined') | map(attribute='lc_ctype') | list)) | unique }}"
+  register: calopsys_postgresql_locales
+
+- name: "Restart PostgreSQL to load the new locales."
+  when:
+    - calopsys_postgresql_locales.changed
+    - calopsys_postgresql_restart_on_change
+  ansible.builtin.systemd_service:
+    name: "postgresql@{{ calopsys_postgresql_version }}-main"
+    state: restarted
+
+- name: "Set the database creation state."
+  ansible.builtin.set_fact:
+    calopsys_postgresql_databases_ready: "{{ not calopsys_postgresql_locales.changed or calopsys_postgresql_restart_on_change }}"
+
+- name: "Warn about the skipped databases."
+  when: not calopsys_postgresql_databases_ready
+  ansible.builtin.debug:
+    msg: >-
+      The role generated new locales and calopsys_postgresql_restart_on_change is false.
+      The role skips the databases, the extensions and the table privileges.
+      Restart postgresql@{{ calopsys_postgresql_version }}-main and run the role again.
+
+- name: "Create the PostgreSQL databases."
+  when:
+    - calopsys_postgresql_databases | length > 0
+    - calopsys_postgresql_is_primary
+    - calopsys_postgresql_databases_ready
+  community.postgresql.postgresql_db:
+    name: "{{ item.name }}"
+    owner: "{{ item.owner | default(omit) }}"
+    encoding: "{{ item.encoding | default(omit) }}"
+    lc_collate: "{{ item.lc_collate | default(omit) }}"
+    lc_ctype: "{{ item.lc_ctype | default(omit) }}"
+    # A custom locale or encoding needs a template without locale data.
+    template: "{{ 'template0' if (item.encoding is defined or item.lc_collate is defined or item.lc_ctype is defined) else omit }}"
+    login_unix_socket: /var/run/postgresql
+    login_port: "{{ calopsys_postgresql_port }}"
+    state: present
+  become: true
+  become_user: postgres
+  loop: "{{ calopsys_postgresql_databases }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: "Create the PostgreSQL extensions."
+  when:
+    - calopsys_postgresql_databases | length > 0
+    - calopsys_postgresql_is_primary
+    - calopsys_postgresql_databases_ready
+  community.postgresql.postgresql_ext:
+    name: "{{ item.1 }}"
+    login_db: "{{ item.0.name }}"
+    login_unix_socket: /var/run/postgresql
+    login_port: "{{ calopsys_postgresql_port }}"
+    state: present
+  become: true
+  become_user: postgres
+  loop: "{{ calopsys_postgresql_databases | subelements('extensions', skip_missing=true) }}"
+  loop_control:
+    label: "{{ item.0.name }}/{{ item.1 }}"
+
+- name: "Grant the table privileges."
+  when:
+    - calopsys_postgresql_users | selectattr('privs', 'defined') | list | length > 0
+    - calopsys_postgresql_is_primary
+    - calopsys_postgresql_databases_ready
+  community.postgresql.postgresql_privs:
+    roles: "{{ item.0.name }}"
+    login_db: "{{ item.1.db }}"
+    type: table
+    schema: public
+    objs: ALL_IN_SCHEMA
+    privs: "{{ item.1.privs }}"
+    login_unix_socket: /var/run/postgresql
+    login_port: "{{ calopsys_postgresql_port }}"
+    state: present
+  become: true
+  become_user: postgres
+  loop: "{{ calopsys_postgresql_users | subelements('privs', skip_missing=true) }}"
+  loop_control:
+    label: "{{ item.0.name }} on {{ item.1.db }}"
+
+- name: "Grant the default table privileges."
+  when:
+    - calopsys_postgresql_users | selectattr('privs', 'defined') | list | length > 0
+    - calopsys_postgresql_is_primary
+    - calopsys_postgresql_databases_ready
+  community.postgresql.postgresql_privs:
+    roles: "{{ item.0.name }}"
+    login_db: "{{ item.1.db }}"
+    type: default_privs
+    schema: public
+    objs: TABLES
+    privs: "{{ item.1.privs }}"
+    target_roles: >-
+      {{ calopsys_postgresql_databases | selectattr('name', 'equalto', item.1.db) | selectattr('owner', 'defined')
+      | map(attribute='owner') | first | mandatory('Database ' ~ item.1.db ~ ' has no owner in calopsys_postgresql_databases.') }}
+    login_unix_socket: /var/run/postgresql
+    login_port: "{{ calopsys_postgresql_port }}"
+    state: present
+  become: true
+  become_user: postgres
+  loop: "{{ calopsys_postgresql_users | subelements('privs', skip_missing=true) }}"
+  loop_control:
+    label: "{{ item.0.name }} on {{ item.1.db }}"

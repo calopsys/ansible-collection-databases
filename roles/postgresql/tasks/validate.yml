@@ -1,0 +1,89 @@
+---
+- name: "Assert the pgbackrest settings."
+  when: calopsys_postgresql_pgbackrest_enabled
+  ansible.builtin.assert:
+    that:
+      - calopsys_postgresql_pgbackrest_stanza | default('') is match('^[A-Za-z0-9._-]+$')
+      - calopsys_postgresql_pgbackrest_repo_type != 's3' or (
+          calopsys_postgresql_pgbackrest_s3_endpoint | default('') | length > 0
+          and calopsys_postgresql_pgbackrest_s3_region | default('') | length > 0
+          and calopsys_postgresql_pgbackrest_s3_bucket | default('') | length > 0
+          and calopsys_postgresql_pgbackrest_s3_accesskey | default('') | length > 0
+          and calopsys_postgresql_pgbackrest_s3_secretkey | default('') | length > 0)
+      - not calopsys_postgresql_pgbackrest_alert_enabled or calopsys_postgresql_pgbackrest_alert_mattermost_webhook | default('') | length > 0
+    fail_msg: >-
+      pgbackrest needs calopsys_postgresql_pgbackrest_stanza, made of letters, digits, dots, dashes and underscores. The s3 repository type needs the endpoint,
+      region, bucket, access key and secret key. Alerts need calopsys_postgresql_pgbackrest_alert_mattermost_webhook.
+    quiet: true
+
+- name: "Assert the repmgr settings."
+  when: calopsys_postgresql_mode == 'repmgr'
+  ansible.builtin.assert:
+    that:
+      - calopsys_postgresql_pgbackrest_enabled
+      - calopsys_postgresql_repmgr_password | default('') | length > 0
+      - calopsys_postgresql_listen_addresses != 'localhost'
+      - inventory_hostname in calopsys_postgresql_repmgr_nodes | map(attribute='name')
+      - calopsys_postgresql_repmgr_nodes | map(attribute='name') | unique | length == calopsys_postgresql_repmgr_nodes | length
+      - calopsys_postgresql_repmgr_nodes | map(attribute='node_id') | map('int') | unique | length == calopsys_postgresql_repmgr_nodes | length
+      - calopsys_postgresql_repmgr_nodes | rejectattr('never_primary', 'defined') | list | length > 0
+          or calopsys_postgresql_repmgr_nodes | selectattr('never_primary', 'defined') | rejectattr('never_primary') | list | length > 0
+      # These values go into SQL, shell commands, libpq connection strings and .pgpass.
+      - calopsys_postgresql_repmgr_nodes | map(attribute='name') | reject('match', '^[A-Za-z0-9._-]+$') | list | length == 0
+      - calopsys_postgresql_repmgr_nodes | selectattr('address', 'defined') | map(attribute='address')
+          | reject('match', '^[A-Za-z0-9.:_-]+$') | list | length == 0
+      - calopsys_postgresql_repmgr_nodes | map(attribute='node_id') | map('int') | select('le', 0) | list | length == 0
+      - calopsys_postgresql_repmgr_user is match('^[A-Za-z0-9_]+$')
+      - calopsys_postgresql_repmgr_database is match('^[A-Za-z0-9_]+$')
+    fail_msg: >-
+      repmgr mode needs calopsys_postgresql_pgbackrest_enabled, calopsys_postgresql_repmgr_password and a
+      calopsys_postgresql_listen_addresses value other than localhost. calopsys_postgresql_repmgr_nodes must list
+      this host, with unique names and node ids above 0, names and addresses made of letters, digits, dots,
+      dashes, underscores (and colons for addresses), and at least one node that can become primary.
+      The repmgr user and database names must be made of letters, digits and underscores.
+    quiet: true
+
+- name: "Set the effective repmgr failover value."
+  when: calopsys_postgresql_mode == 'repmgr'
+  ansible.builtin.set_fact:
+    calopsys_postgresql_repmgr_failover_effective: "{{ calopsys_postgresql_repmgr_failover }}"
+
+# Hosts outside the play or the limit have no effective value and are skipped.
+- name: "Assert the same repmgr failover value on every node."
+  when: calopsys_postgresql_mode == 'repmgr'
+  ansible.builtin.assert:
+    that:
+      - >-
+        calopsys_postgresql_repmgr_nodes | map(attribute='name') | select('in', hostvars) | map('extract', hostvars)
+        | selectattr('calopsys_postgresql_repmgr_failover_effective', 'defined')
+        | map(attribute='calopsys_postgresql_repmgr_failover_effective')
+        | reject('equalto', calopsys_postgresql_repmgr_failover) | list | length == 0
+    fail_msg: >-
+      Every node of calopsys_postgresql_repmgr_nodes must use the same calopsys_postgresql_repmgr_failover value.
+    quiet: true
+
+- name: "Assert the repmgr automatic failover settings."
+  when: calopsys_postgresql_repmgr_failover == 'automatic'
+  ansible.builtin.assert:
+    that:
+      - calopsys_postgresql_mode == 'repmgr'
+      - calopsys_postgresql_repmgr_nodes | length >= 3
+      - (calopsys_postgresql_repmgr_nodes | rejectattr('never_primary', 'defined') | list | length
+          + calopsys_postgresql_repmgr_nodes | selectattr('never_primary', 'defined') | rejectattr('never_primary') | list | length) >= 2
+    fail_msg: >-
+      The automatic failover needs calopsys_postgresql_mode set to repmgr, at least 3 nodes in
+      calopsys_postgresql_repmgr_nodes (a node with never_primary also votes), and at least 2 nodes
+      that can become primary.
+    quiet: true
+
+- name: "Assert the privileges settings."
+  ansible.builtin.assert:
+    that:
+      - item.1.db in calopsys_postgresql_databases | selectattr('owner', 'defined') | map(attribute='name')
+    fail_msg: >-
+      The privileges of {{ item.0.name }} name the database {{ item.1.db }}. This database must be in
+      calopsys_postgresql_databases, with an owner.
+    quiet: true
+  loop: "{{ calopsys_postgresql_users | subelements('privs', skip_missing=true) }}"
+  loop_control:
+    label: "{{ item.0.name }} on {{ item.1.db }}"

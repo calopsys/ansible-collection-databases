@@ -1,0 +1,40 @@
+---
+- name: "systemctl daemon-reload"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: "systemctl reload postgresql"
+  ansible.builtin.systemd_service:
+    name: "postgresql@{{ calopsys_postgresql_version }}-main"
+    state: reloaded
+
+- name: "systemctl restart postgresql"
+  ansible.builtin.systemd_service:
+    name: "postgresql@{{ calopsys_postgresql_version }}-main"
+    state: restarted
+
+- name: "reload repmgrd"
+  when:
+    - calopsys_postgresql_mode == 'repmgr'
+    - calopsys_postgresql_repmgr_failover == 'automatic'
+    - calopsys_postgresql_repmgrd_state.status.ActiveState | default('') == 'active'
+  ansible.builtin.systemd_service:
+    name: "repmgrd@{{ calopsys_postgresql_version }}-main"
+    state: reloaded
+
+- name: "restart repmgrd"
+  when:
+    - calopsys_postgresql_mode == 'repmgr'
+    - calopsys_postgresql_repmgr_failover == 'automatic'
+    - calopsys_postgresql_repmgrd_state.status.ActiveState | default('') == 'active'
+  ansible.builtin.systemd_service:
+    name: "repmgrd@{{ calopsys_postgresql_version }}-main"
+    state: restarted
+
+# repmgr keeps the priority in repmgr.nodes, so a change to the file alone does not apply it.
+- name: "warn repmgr.conf changed"
+  changed_when: true
+  ansible.builtin.debug:
+    msg: >-
+      repmgr.conf changed. Run {{ calopsys_postgresql_pgmanage_path }} register on a standby.
+      On the primary, run repmgr -f /etc/repmgr.conf primary register --force as postgres.

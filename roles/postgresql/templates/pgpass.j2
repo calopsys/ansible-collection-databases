@@ -1,0 +1,7 @@
+{{ ansible_managed | comment }}
+{% set password = calopsys_postgresql_repmgr_password | replace('\\', '\\\\') | replace(':', '\\:') %}
+{% for node_address in calopsys_postgresql_repmgr_addresses %}
+{% set address = node_address | replace('\\', '\\\\') | replace(':', '\\:') %}
+{{ address }}:{{ calopsys_postgresql_port }}:{{ calopsys_postgresql_repmgr_database }}:{{ calopsys_postgresql_repmgr_user }}:{{ password }}
+{{ address }}:{{ calopsys_postgresql_port }}:replication:{{ calopsys_postgresql_repmgr_user }}:{{ password }}
+{% endfor %}

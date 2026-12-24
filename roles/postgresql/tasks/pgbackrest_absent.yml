@@ -1,0 +1,28 @@
+---
+- name: "Check the pgbackrest backup timers."
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/pgbackrest-{{ item }}.timer"
+  loop: ["full", "diff"]
+  register: calopsys_postgresql_pgbackrest_timer_files
+
+- name: "Stop and disable the pgbackrest backup timers."
+  when: item.stat.exists
+  ansible.builtin.systemd_service:
+    name: "pgbackrest-{{ item.item }}.timer"
+    state: stopped
+    enabled: false
+  loop: "{{ calopsys_postgresql_pgbackrest_timer_files.results }}"
+  loop_control:
+    label: "pgbackrest-{{ item.item }}.timer"
+
+- name: "Remove the pgbackrest systemd units and the alert script."
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/pgbackrest-full.timer
+    - /etc/systemd/system/pgbackrest-diff.timer
+    - "/etc/systemd/system/pgbackrest-backup@.service"
+    - "/etc/systemd/system/pgbackrest-alert@.service"
+    - /usr/local/bin/pgbackrest-alert.sh
+  notify: "systemctl daemon-reload"

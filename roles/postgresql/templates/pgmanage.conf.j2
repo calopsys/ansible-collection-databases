@@ -1,0 +1,17 @@
+{{ ansible_managed | comment }}
+STANZA={{ calopsys_postgresql_pgbackrest_stanza | quote }}
+PGVER={{ calopsys_postgresql_version | string | quote }}
+PGPORT={{ calopsys_postgresql_port | string | quote }}
+UNIT={{ ('postgresql@' ~ calopsys_postgresql_version ~ '-main') | quote }}
+PGDATA={{ ('/var/lib/postgresql/' ~ calopsys_postgresql_version ~ '/main') | quote }}
+PG_LOG={{ ('/var/log/postgresql/postgresql-' ~ calopsys_postgresql_version ~ '-main.log') | quote }}
+REPMGR_CONF="/etc/repmgr.conf"
+REPMGR_USER={{ calopsys_postgresql_repmgr_user | quote }}
+REPMGR_DB={{ calopsys_postgresql_repmgr_database | quote }}
+NODE_NAME={{ calopsys_postgresql_repmgr_node.name | quote }}
+NODE_ADDRESS={{ calopsys_postgresql_repmgr_node_address | quote }}
+NEVER_PRIMARY={{ 'true' if calopsys_postgresql_repmgr_node.never_primary | default(false) else 'false' }}
+FAILOVER={{ calopsys_postgresql_repmgr_failover | quote }}
+REPMGRD_UNIT={{ ('repmgrd@' ~ calopsys_postgresql_version ~ '-main') | quote }}
+WAIT_TIMEOUT={{ calopsys_postgresql_repmgr_standby_wait_timeout | string | quote }}
+NODES=({{ calopsys_postgresql_repmgr_addresses | map('quote') | join(' ') }})
