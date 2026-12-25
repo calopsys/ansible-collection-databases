@@ -1,0 +1,20 @@
+---
+dependencies: []
+
+galaxy_info:
+  role_name: postgresql
+  author: Calopsys
+  company: Calopsys
+  description: This role installs, manages and configures PostgreSQL on Debian systems, as a standalone server or as a repmgr cluster.
+  license: MIT
+  min_ansible_version: 2.20.0
+  issue_tracker_url: https://github.com/calopsys/ansible-collection-databases/issues
+  platforms:
+    - name: Debian
+      versions:
+        - trixie
+  galaxy_tags:
+    - postgresql
+    - database
+    - repmgr
+    - pgbackrest

@@ -1,0 +1,123 @@
+---
+- name: "Ensure the pgbackrest directories exist."
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    owner: postgres
+    group: postgres
+    mode: "{{ item.mode }}"
+    state: directory
+  loop:
+    - { path: /etc/pgbackrest, mode: "0750" }
+    - { path: /var/lib/postgresql/pgbackrest, mode: "0750" }
+
+- name: "Ensure the pgbackrest posix repository directory exists."
+  when: calopsys_postgresql_pgbackrest_repo_type == 'posix'
+  ansible.builtin.file:
+    path: "{{ calopsys_postgresql_pgbackrest_repo_path }}"
+    owner: postgres
+    group: postgres
+    mode: "0750"
+    state: directory
+
+- name: "Deploy the pgbackrest configuration."
+  ansible.builtin.template:
+    src: "{{ calopsys_postgresql_pgbackrest_config_template }}"
+    dest: /etc/pgbackrest/pgbackrest.conf
+    owner: postgres
+    group: postgres
+    mode: "0640"
+  diff: false
+  no_log: true
+
+- name: "Deploy the pgbackrest backup systemd unit."
+  ansible.builtin.template:
+    src: "pgbackrest-backup@.service.j2"
+    dest: "/etc/systemd/system/pgbackrest-backup@.service"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: "systemctl daemon-reload"
+
+- name: "Deploy the pgbackrest backup timers."
+  ansible.builtin.template:
+    src: "pgbackrest.timer.j2"
+    dest: "/etc/systemd/system/pgbackrest-{{ item.name }}.timer"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - { name: full, calendar: "{{ calopsys_postgresql_pgbackrest_full_timer }}" }
+    - { name: diff, calendar: "{{ calopsys_postgresql_pgbackrest_diff_timer }}" }
+  register: calopsys_postgresql_pgbackrest_timers
+  notify: "systemctl daemon-reload"
+
+- name: "Deploy the pgbackrest alert systemd unit and script."
+  when: calopsys_postgresql_pgbackrest_alert_enabled
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { src: "pgbackrest-alert@.service.j2", dest: "/etc/systemd/system/pgbackrest-alert@.service", mode: "0644" }
+    - { src: "pgbackrest-alert.sh.j2", dest: /usr/local/bin/pgbackrest-alert.sh, mode: "0700" }
+  diff: false
+  no_log: true
+  notify: "systemctl daemon-reload"
+
+- name: "Remove the pgbackrest alert systemd unit and script."
+  when: not calopsys_postgresql_pgbackrest_alert_enabled
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/etc/systemd/system/pgbackrest-alert@.service"
+    - /usr/local/bin/pgbackrest-alert.sh
+  notify: "systemctl daemon-reload"
+
+- name: "Ensure systemctl daemon-reload."
+  ansible.builtin.meta: flush_handlers
+
+- name: "Ensure the pgbackrest timers are enabled and running."
+  ansible.builtin.systemd_service:
+    name: "pgbackrest-{{ item.item.name }}.timer"
+    enabled: true
+    state: "{{ 'restarted' if item.changed else 'started' }}"
+  loop: "{{ calopsys_postgresql_pgbackrest_timers.results }}"
+  loop_control:
+    label: "pgbackrest-{{ item.item.name }}.timer"
+
+- name: "Read the pgbackrest stanza status."
+  when: calopsys_postgresql_mode == 'standalone'
+  ansible.builtin.command:
+    cmd: "pgbackrest --stanza={{ calopsys_postgresql_pgbackrest_stanza }} info --output=json"
+  become: true
+  become_user: postgres
+  check_mode: false
+  register: calopsys_postgresql_pgbackrest_info
+  changed_when: false
+  failed_when: not ansible_check_mode and calopsys_postgresql_pgbackrest_info.rc != 0
+
+- name: "Create the pgbackrest stanza."
+  when:
+    - calopsys_postgresql_mode == 'standalone'
+    - not (calopsys_postgresql_needs_restart | default(false))
+    - >-
+      (calopsys_postgresql_pgbackrest_info.stdout | default('[]', true) | from_json
+      | map(attribute='status.code', default=1) | list | first | default(1)) in [1, 3]
+  ansible.builtin.command:
+    cmd: "pgbackrest --stanza={{ calopsys_postgresql_pgbackrest_stanza }} stanza-create"
+  become: true
+  become_user: postgres
+  changed_when: true
+
+- name: "Check the pgbackrest archive round-trip."
+  when:
+    - calopsys_postgresql_mode == 'standalone'
+    - not (calopsys_postgresql_needs_restart | default(false))
+  ansible.builtin.command:
+    cmd: "pgbackrest --stanza={{ calopsys_postgresql_pgbackrest_stanza }} check"
+  become: true
+  become_user: postgres
+  changed_when: false

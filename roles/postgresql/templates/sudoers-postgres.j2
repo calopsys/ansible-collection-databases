@@ -1,0 +1,6 @@
+{{ ansible_managed | comment }}
+# repmgr standby switchover runs the remote service_*_command over ssh as postgres.
+postgres ALL=(root) NOPASSWD: /usr/bin/systemctl start postgresql@{{ calopsys_postgresql_version }}-main, \
+    /usr/bin/systemctl stop postgresql@{{ calopsys_postgresql_version }}-main, \
+    /usr/bin/systemctl restart postgresql@{{ calopsys_postgresql_version }}-main, \
+    /usr/bin/systemctl reload postgresql@{{ calopsys_postgresql_version }}-main

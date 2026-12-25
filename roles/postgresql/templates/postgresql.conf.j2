@@ -1,0 +1,41 @@
+{{ ansible_managed | comment }}
+{% macro render(value) -%}
+{%- if value is boolean -%}
+{{ 'on' if value else 'off' }}
+{%- elif value is number -%}
+{{ value }}
+{%- elif value is sequence and value is not string and value is not mapping -%}
+'{{ value | map('string') | join(',') | replace("'", "''") }}'
+{%- else -%}
+'{{ value | string | replace("'", "''") }}'
+{%- endif -%}
+{%- endmacro %}
+port = {{ render(calopsys_postgresql_port) }}
+listen_addresses = {{ render(calopsys_postgresql_listen_addresses) }}
+{% if calopsys_postgresql_pgbackrest_enabled %}
+archive_mode = on
+archive_command = {{ render('pgbackrest --stanza=' ~ calopsys_postgresql_pgbackrest_stanza ~ ' archive-push %p') }}
+{% endif %}
+{% if calopsys_postgresql_mode == 'repmgr' %}
+wal_level = replica
+restore_command = {{ render('pgbackrest --stanza=' ~ calopsys_postgresql_pgbackrest_stanza ~ ' archive-get %f "%p"') }}
+archive_timeout = {{ render(calopsys_postgresql_replication_archive_timeout) }}
+wal_keep_size = {{ render(calopsys_postgresql_replication_wal_keep_size) }}
+max_wal_senders = {{ render(calopsys_postgresql_replication_max_wal_senders) }}
+hot_standby = on
+{% endif %}
+{% set preload_failover = calopsys_postgresql_mode == 'repmgr' and calopsys_postgresql_repmgr_failover == 'automatic' %}
+{% if preload_failover %}
+{% set user_preload = calopsys_postgresql_settings.get('shared_preload_libraries') | default([], true) %}
+{% set user_preload = user_preload.split(',') if user_preload is string else user_preload %}
+{% set ns = namespace(libraries=[]) %}
+{% for library in (user_preload | map('string') | map('trim') | reject('equalto', '') | list) + ['repmgr'] %}
+{% if library not in ns.libraries %}
+{% set ns.libraries = ns.libraries + [library] %}
+{% endif %}
+{% endfor %}
+shared_preload_libraries = {{ render(ns.libraries) }}
+{% endif %}
+{% for name, value in calopsys_postgresql_settings.items() if not (preload_failover and name == 'shared_preload_libraries') %}
+{{ name }} = {{ render(value) }}
+{% endfor %}

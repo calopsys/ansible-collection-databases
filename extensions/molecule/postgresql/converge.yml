@@ -1,0 +1,40 @@
+---
+- name: Converge
+  hosts: instance
+  become: true
+  tasks:
+    - name: "Include postgresql role"
+      ansible.builtin.include_role:
+        name: calopsys.databases.postgresql
+      vars:
+        calopsys_postgresql_mode: "standalone"
+        calopsys_postgresql_settings:
+          max_connections: 50
+          log_min_duration_statement: 1000
+        calopsys_postgresql_hba_rules:
+          - type: "host"
+            databases: "app"
+            users: "app"
+            address: "127.0.0.1/32"
+            method: "scram-sha-256"
+        calopsys_postgresql_users:
+          - name: "app"
+            password: "molecule-app-secret"
+            privs:
+              - db: "app"
+                privs: "SELECT,INSERT"
+          - name: "reader"
+            password: "molecule-reader-secret"
+        calopsys_postgresql_databases:
+          - name: "app"
+            owner: "app"
+            encoding: "UTF8"
+            lc_collate: "en_US.UTF-8"
+            lc_ctype: "en_US.UTF-8"
+            extensions:
+              - pg_trgm
+        calopsys_postgresql_pgbackrest_enabled: true
+        calopsys_postgresql_pgbackrest_stanza: "molecule"
+        calopsys_postgresql_pgbackrest_repo_type: "posix"
+        calopsys_postgresql_pgbackrest_repo_path: "/var/lib/pgbackrest-repo"
+        calopsys_postgresql_pgbackrest_alert_enabled: false

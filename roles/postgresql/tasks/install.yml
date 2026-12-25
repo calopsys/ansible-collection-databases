@@ -1,0 +1,76 @@
+---
+- name: "Add the PGDG apt repository."
+  ansible.builtin.deb822_repository:
+    name: "postgresql"
+    types: deb
+    uris: "https://apt.postgresql.org/pub/repos/apt"
+    suites: "{{ ansible_facts['distribution_release'] }}-pgdg"
+    components:
+      - main
+    architectures:
+      - "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(ansible_facts['architecture'], ansible_facts['architecture']) }}"
+    signed_by: "https://www.postgresql.org/media/keys/ACCC4CF8.asc"
+  register: calopsys_postgresql_repository
+
+- name: "Install PostgreSQL."
+  ansible.builtin.apt:
+    name:
+      - "postgresql-{{ calopsys_postgresql_version }}"
+      - python3-psycopg2
+      - locales
+      # Ansible needs ACLs to run modules as postgres without pipelining.
+      - acl
+    update_cache: true
+    cache_valid_time: "{{ 0 if calopsys_postgresql_repository is changed else 3600 }}"
+    install_recommends: false
+
+- name: "Install pgbackrest."
+  when: calopsys_postgresql_pgbackrest_enabled
+  ansible.builtin.apt:
+    name: pgbackrest
+    install_recommends: false
+
+- name: "Install the repmgr packages."
+  when: calopsys_postgresql_mode == 'repmgr'
+  ansible.builtin.apt:
+    name:
+      - "postgresql-{{ calopsys_postgresql_version }}-repmgr"
+      - sudo
+      - openssh-server
+      - openssh-client
+    install_recommends: false
+
+- name: "Stop the repmgrd service."
+  when: calopsys_postgresql_mode == 'repmgr'
+  ansible.builtin.systemd_service:
+    name: repmgrd
+    state: stopped
+  register: calopsys_postgresql_repmgrd_stop
+  # The unit does not exist when the package does not ship it, or in check mode before the install.
+  failed_when:
+    - calopsys_postgresql_repmgrd_stop is failed
+    - "'Could not find' not in calopsys_postgresql_repmgrd_stop.msg | default('')"
+
+# The role runs repmgrd only through the repmgrd@ template unit, never through the SysV service.
+- name: "Disable and mask the repmgrd service."
+  when: calopsys_postgresql_mode == 'repmgr'
+  ansible.builtin.systemd_service:
+    name: repmgrd
+    enabled: false
+    masked: true
+
+# repmgrd must stop before the restart that removes the repmgr library from shared_preload_libraries.
+- name: "Stop, disable and mask the repmgrd instance."
+  when:
+    - calopsys_postgresql_mode == 'repmgr'
+    - calopsys_postgresql_repmgr_failover == 'manual'
+  ansible.builtin.systemd_service:
+    name: "repmgrd@{{ calopsys_postgresql_version }}-main"
+    state: stopped
+    enabled: false
+    masked: true
+  register: calopsys_postgresql_repmgrd_instance_stop
+  # The unit file is missing on a host where the role never ran, in check mode.
+  failed_when:
+    - calopsys_postgresql_repmgrd_instance_stop is failed
+    - not (ansible_check_mode and 'Could not find' in calopsys_postgresql_repmgrd_instance_stop.msg | default(''))

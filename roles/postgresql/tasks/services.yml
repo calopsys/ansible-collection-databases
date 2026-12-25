@@ -1,0 +1,179 @@
+---
+- name: "Read the PostgreSQL service state."
+  when: calopsys_postgresql_mode == 'repmgr'
+  ansible.builtin.systemd_service:
+    name: "postgresql@{{ calopsys_postgresql_version }}-main"
+  check_mode: false
+  failed_when: false
+  register: calopsys_postgresql_service_state
+
+- name: "Check for an initialised data directory."
+  when: calopsys_postgresql_mode == 'repmgr'
+  ansible.builtin.stat:
+    path: "/var/lib/postgresql/{{ calopsys_postgresql_version }}/main/PG_VERSION"
+  register: calopsys_postgresql_pg_version_file
+
+- name: "Check for a standby signal."
+  when: calopsys_postgresql_mode == 'repmgr'
+  ansible.builtin.stat:
+    path: "/var/lib/postgresql/{{ calopsys_postgresql_version }}/main/standby.signal"
+  register: calopsys_postgresql_standby_signal_file
+
+- name: "Set the stopped primary candidate state."
+  ansible.builtin.set_fact:
+    calopsys_postgresql_stopped_primary_candidate: >-
+      {{ calopsys_postgresql_mode == 'repmgr'
+         and calopsys_postgresql_service_state.status.ActiveState | default('') != 'active'
+         and calopsys_postgresql_pg_version_file.stat.exists | default(false)
+         and not calopsys_postgresql_standby_signal_file.stat.exists | default(false) }}
+
+# A peer counts as primary only with a repmgr.nodes table: a fresh node runs a throwaway primary. An unreachable peer counts as not primary.
+- name: "Probe the other nodes for a primary."
+  when: calopsys_postgresql_stopped_primary_candidate
+  ansible.builtin.command:
+    argv:
+      - psql
+      - -XtAc
+      - "select (to_regclass('repmgr.nodes') is not null) and not pg_is_in_recovery()"
+      - >-
+        host={{ item.address | default(item.name, true) }} port={{ calopsys_postgresql_port }}
+        user={{ calopsys_postgresql_repmgr_user }} dbname={{ calopsys_postgresql_repmgr_database }} connect_timeout=5
+  loop: "{{ calopsys_postgresql_repmgr_nodes | rejectattr('name', 'equalto', inventory_hostname) | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  become: true
+  become_user: postgres
+  environment:
+    PGPASSFILE: /var/lib/postgresql/.pgpass
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: calopsys_postgresql_peer_probe
+
+- name: "Fail when a former primary would restart."
+  when:
+    - calopsys_postgresql_stopped_primary_candidate
+    - calopsys_postgresql_peer_probe.results | map(attribute='stdout', default='') | map('trim') | select('equalto', 't') | list | length > 0
+  ansible.builtin.fail:
+    msg: >-
+      {{ inventory_hostname }} was a primary and another node is primary now: rebuild it with
+      pgmanage init-standby --force. The role does not start it.
+
+- name: "Start and enable the PostgreSQL service."
+  ansible.builtin.systemd_service:
+    name: "postgresql@{{ calopsys_postgresql_version }}-main"
+    state: started
+    enabled: true
+  # The unit does not exist in check mode on a host without PostgreSQL.
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: "Flush the handlers to apply the configuration."
+  ansible.builtin.meta: flush_handlers
+
+- name: "Read the running PostgreSQL port."
+  ansible.builtin.slurp:
+    src: "/var/lib/postgresql/{{ calopsys_postgresql_version }}/main/postmaster.pid"
+  check_mode: false
+  failed_when: false
+  register: calopsys_postgresql_pid_file
+
+- name: "Set the running PostgreSQL port."
+  ansible.builtin.set_fact:
+    calopsys_postgresql_running_port: >-
+      {{ ((calopsys_postgresql_pid_file.content | default('') | b64decode).splitlines()[3:4]
+      | first | default(calopsys_postgresql_port)) | int }}
+
+# A failure means the server is down, for example in check mode on a fresh host: the role skips the restart.
+- name: "Query the settings that need a restart."
+  community.postgresql.postgresql_query:
+    login_db: postgres
+    login_unix_socket: /var/run/postgresql
+    login_port: "{{ calopsys_postgresql_running_port }}"
+    query: "select count(*) as count from pg_settings where pending_restart"
+  become: true
+  become_user: postgres
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: calopsys_postgresql_pending_restart
+
+- name: "Set the restart state."
+  ansible.builtin.set_fact:
+    calopsys_postgresql_restart_required: >-
+      {{ (calopsys_postgresql_pending_restart.query_result | default([{'count': 0}]))[0].count | int > 0
+      or calopsys_postgresql_running_port | int != calopsys_postgresql_port | int }}
+
+- name: "Read the repmgrd pause state."
+  when:
+    - calopsys_postgresql_mode == 'repmgr'
+    - calopsys_postgresql_repmgr_failover == 'automatic'
+    - calopsys_postgresql_restart_required
+    - calopsys_postgresql_restart_on_change
+    - calopsys_postgresql_service_state.status.ActiveState | default('') == 'active'
+  ansible.builtin.command: "repmgr -f /etc/repmgr.conf service status --csv"
+  become: true
+  become_user: postgres
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: calopsys_postgresql_repmgrd_pause_state
+
+# repmgr 5.5 CSV columns: node id, name, role, status, repmgrd running, pid, paused (1 or 0), priority, upstream last seen, location.
+- name: "Set the repmgrd pause decision."
+  ansible.builtin.set_fact:
+    calopsys_postgresql_repmgrd_pause: >-
+      {{ calopsys_postgresql_mode == 'repmgr'
+         and calopsys_postgresql_repmgr_failover == 'automatic'
+         and calopsys_postgresql_service_state.status.ActiveState | default('') == 'active'
+         and calopsys_postgresql_repmgrd_pause_state.rc | default(1) == 0
+         and calopsys_postgresql_repmgrd_pause_state.stdout_lines | default([])
+             | select('match', '^[^,]*,' ~ (inventory_hostname | regex_escape) ~ ',([^,]*,){4}1(,|$)')
+             | list | length == 0 }}
+
+# A restart of PostgreSQL makes repmgrd start a failover, so the role pauses repmgrd around it.
+- name: "Restart PostgreSQL to apply the settings."
+  when:
+    - calopsys_postgresql_restart_required
+    - calopsys_postgresql_restart_on_change
+  block:
+    - name: "Pause repmgrd."
+      when: calopsys_postgresql_repmgrd_pause
+      ansible.builtin.command: "repmgr -f /etc/repmgr.conf service pause"
+      become: true
+      become_user: postgres
+      changed_when: false
+      failed_when: false
+
+    - name: "Restart the PostgreSQL service."
+      ansible.builtin.systemd_service:
+        name: "postgresql@{{ calopsys_postgresql_version }}-main"
+        state: restarted
+  always:
+    - name: "Unpause repmgrd."
+      when: calopsys_postgresql_repmgrd_pause
+      ansible.builtin.command: "repmgr -f /etc/repmgr.conf service unpause"
+      become: true
+      become_user: postgres
+      changed_when: false
+      failed_when: false
+      register: calopsys_postgresql_repmgrd_unpause
+
+    - name: "Warn when repmgrd stays paused."
+      when:
+        - calopsys_postgresql_repmgrd_pause
+        - calopsys_postgresql_repmgrd_unpause.rc | default(0) != 0
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: the unpause of repmgrd failed on {{ inventory_hostname }}. The automatic failover stays off while repmgrd is paused.
+          Run "repmgr -f /etc/repmgr.conf service unpause" as postgres on a running node.
+
+- name: "Set the pending restart state."
+  ansible.builtin.set_fact:
+    calopsys_postgresql_needs_restart: "{{ calopsys_postgresql_restart_required and not calopsys_postgresql_restart_on_change }}"
+
+- name: "Warn about the settings that need a restart."
+  when: calopsys_postgresql_needs_restart
+  ansible.builtin.debug:
+    msg: >-
+      PostgreSQL has settings that need a restart. Restart postgresql@{{ calopsys_postgresql_version }}-main to apply them.
+      {{ 'The role skips the pgbackrest stanza creation and check until the restart.' if calopsys_postgresql_pgbackrest_enabled else '' }}

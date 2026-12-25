@@ -1,0 +1,126 @@
+---
+- name: Verify
+  hosts: instance
+  become: true
+  tasks:
+    - name: "Verify postgresql package is installed"
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: "Assert postgresql package is installed"
+      ansible.builtin.assert:
+        that:
+          - "'postgresql-18' in ansible_facts.packages"
+          - "'pgbackrest' in ansible_facts.packages"
+        fail_msg: "postgresql or pgbackrest package is not installed."
+        success_msg: "postgresql and pgbackrest packages are installed."
+
+    # service_facts reports a template instance as indirect, so ask systemctl directly.
+    - name: "Verify postgresql service state"
+      ansible.builtin.shell: systemctl is-enabled postgresql@18-main; systemctl is-active postgresql@18-main  # noqa: command-instead-of-module
+      register: pg_service_state
+      changed_when: false
+      failed_when: false
+
+    - name: "Assert postgresql service is enabled and running"
+      ansible.builtin.assert:
+        that:
+          - pg_service_state.stdout_lines == ['enabled', 'active']
+        fail_msg: "postgresql@18-main service is not enabled or running."
+        success_msg: "postgresql@18-main service is enabled and running."
+
+    - name: "Verify max_connections setting"
+      ansible.builtin.command: psql -XAtc "SHOW max_connections"
+      become: true
+      become_user: postgres
+      register: pg_max_connections
+      changed_when: false
+
+    - name: "Assert max_connections setting"
+      ansible.builtin.assert:
+        that:
+          - pg_max_connections.stdout == '50'
+        fail_msg: "max_connections is {{ pg_max_connections.stdout }}, expected 50."
+        success_msg: "max_connections is 50."
+
+    - name: "Verify archive_mode setting"
+      ansible.builtin.command: psql -XAtc "SHOW archive_mode"
+      become: true
+      become_user: postgres
+      register: pg_archive_mode
+      changed_when: false
+
+    - name: "Assert archive_mode setting"
+      ansible.builtin.assert:
+        that:
+          - pg_archive_mode.stdout == 'on'
+        fail_msg: "archive_mode is {{ pg_archive_mode.stdout }}, expected on."
+        success_msg: "archive_mode is on."
+
+    - name: "Verify the app database and its extension"
+      ansible.builtin.command: psql -XAt -d app -c "SELECT extname FROM pg_extension"
+      become: true
+      become_user: postgres
+      register: pg_extensions
+      changed_when: false
+
+    - name: "Assert the app database has the pg_trgm extension"
+      ansible.builtin.assert:
+        that:
+          - "'pg_trgm' in pg_extensions.stdout_lines"
+        fail_msg: "The app database does not exist or has no pg_trgm extension."
+        success_msg: "The app database has the pg_trgm extension."
+
+    - name: "Verify login over TCP with a password"
+      ansible.builtin.command: psql -XAt -h 127.0.0.1 -U app -d app -c "SELECT current_user"
+      become: true
+      become_user: postgres
+      environment:
+        PGPASSWORD: "molecule-app-secret"
+      register: pg_tcp_login
+      changed_when: false
+      no_log: true
+
+    - name: "Assert login over TCP with a password"
+      ansible.builtin.assert:
+        that:
+          - pg_tcp_login.stdout == 'app'
+        fail_msg: "The app user cannot log in over TCP."
+        success_msg: "The app user logs in over TCP."
+
+    # The stanza has no backup until the first timer run, so the unit runs a full backup here.
+    - name: "Run a full backup with the systemd unit"
+      ansible.builtin.systemd_service:
+        name: pgbackrest-backup@full.service
+        state: started
+      changed_when: false
+
+    - name: "Verify the pgbackrest stanza"
+      ansible.builtin.command: pgbackrest --stanza=molecule info --output=json
+      become: true
+      become_user: postgres
+      register: pgbackrest_info
+      changed_when: false
+
+    - name: "Assert the pgbackrest stanza is OK"
+      ansible.builtin.assert:
+        that:
+          - (pgbackrest_info.stdout | from_json)[0].status.code == 0
+        fail_msg: "The pgbackrest stanza status is not OK."
+        success_msg: "The pgbackrest stanza status is OK."
+
+    - name: "Verify the pgbackrest backup timers"
+      ansible.builtin.shell: systemctl is-enabled {{ item }}; systemctl is-active {{ item }}  # noqa: command-instead-of-module
+      loop:
+        - pgbackrest-full.timer
+        - pgbackrest-diff.timer
+      register: pgbackrest_timers
+      changed_when: false
+      failed_when: false
+
+    - name: "Assert the pgbackrest backup timers are enabled and active"
+      ansible.builtin.assert:
+        that:
+          - pgbackrest_timers.results | map(attribute='stdout_lines') | unique | list == [['enabled', 'active']]
+        fail_msg: "The pgbackrest backup timers are missing, not enabled or not active."
+        success_msg: "The pgbackrest backup timers are enabled and active."

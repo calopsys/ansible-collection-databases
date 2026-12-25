@@ -1,0 +1,14 @@
+{{ ansible_managed | comment }}
+[Unit]
+ConditionPathExists=
+ConditionPathExists=/etc/repmgr.conf
+After=postgresql@%i.service
+
+[Service]
+ExecStart=
+ExecStart=/usr/bin/repmgrd -f /etc/repmgr.conf --daemonize=false --no-pid-file
+PIDFile=
+ExecReload=
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=10
