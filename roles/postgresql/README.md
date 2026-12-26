@@ -107,14 +107,27 @@ The mode is for new clusters only. Each node needs a unique `node_id`.
 ```
 
 The role reads the SSH keys of every node of `calopsys_postgresql_repmgr_nodes` through delegation. Ansible must reach every node.
-The role checks and replaces the ECDSA host key of every node before any node reads it. With `serial` or `--limit`, the host keys are correct on every run.
 A node authorizes the SSH user keys of the other nodes only when it runs after them. A new cluster, or a migration from Ed25519 keys, needs one full run without `serial` or `--limit`, or a second run, before a switchover.
 
-The role uses ECDSA P-384 keys and the hybrid post-quantum key exchanges `mlkem768x25519-sha256` and `sntrup761x25519-sha512` for the SSH between nodes.
-The role replaces the ECDSA host key of each repmgr node with a P-384 key and restarts `sshd` at once.
-Other SSH clients that stored the old ECDSA host key of the node show a host key warning. The Ansible controller is one of these clients.
-The role fails when `sshd -T` shows a configuration that does not match: the host key `/etc/ssh/ssh_host_ecdsa_key`, `ecdsa-sha2-nistp384` in `HostKeyAlgorithms` and `PubkeyAcceptedAlgorithms`, and one of the two key exchanges. The role also fails when the host key file is a symlink.
+The role uses an ECDSA P-384 key (`id_ecdsa`) for the `postgres` user and the hybrid post-quantum key exchanges `mlkem768x25519-sha256` and `sntrup761x25519-sha512` for the SSH between nodes.
 The role removes the old Ed25519 key of the `postgres` user and the `postgres@` Ed25519 lines of `authorized_keys`.
+`sshd` must accept `ecdsa-sha2-nistp384` in `PubkeyAcceptedAlgorithms`. The role checks this with `sshd -T` and fails otherwise.
+In both host key modes, the role also fails when `sshd -T` allows neither `mlkem768x25519-sha256` nor `sntrup761x25519-sha512` in `KexAlgorithms`.
+The variable `calopsys_postgresql_repmgr_ssh_hostkey_type` selects the host key type of the nodes: `ecdsa` (default) or `ed25519`. The value must be the same on all nodes. The role checks the value of the nodes in the run and the inventory value of the other nodes.
+
+With `ecdsa`, the role checks and replaces the ECDSA host key of every node with a P-384 key before any node reads it. The role restarts `sshd` at once. With `serial` or `--limit`, the host keys are correct on every run.
+Other SSH clients that stored the old ECDSA host key of the node show a host key warning. The Ansible controller is one of these clients.
+The role fails when `sshd -T` does not list `/etc/ssh/ssh_host_ecdsa_key` or `ecdsa-sha2-nistp384` in `HostKeyAlgorithms`. The role also fails when the host key file is a symlink.
+
+With `ed25519`, the role uses the existing `/etc/ssh/ssh_host_ed25519_key`. Use this value when another tool manages `sshd` or the host keys, for example with a host certificate.
+The role never creates, replaces or deletes a host key. The role never restarts `sshd`.
+The role fails when the `.pub` file is missing, or when `sshd -T` does not list `/etc/ssh/ssh_host_ed25519_key` or `ssh-ed25519` in `HostKeyAlgorithms`.
+The `postgres` client pins the plain `ssh-ed25519` algorithm. A host certificate does not need a `@cert-authority` line, because the client checks the plain key in `known_hosts`.
+NSA PP-26-4956 flags EdDSA. For this reason, `ecdsa` stays the default.
+
+```yaml
+        calopsys_postgresql_repmgr_ssh_hostkey_type: "ed25519"
+```
 
 A change that needs a restart restarts every node at once. To avoid this, add `serial: 1` to the play.
 Alternatively, set `calopsys_postgresql_restart_on_change` to `false` and restart the nodes by hand.
@@ -155,7 +168,7 @@ The role refuses to start a stopped old primary when another node is primary. Th
 A reboot still starts PostgreSQL on that node, because the unit is enabled. The role gives no protection at boot. The administrator must stop and rebuild the old primary before it reboots or gets traffic.
 When the role restarts PostgreSQL in automatic mode, it pauses `repmgrd` on the cluster during the restart (`repmgr service pause` and `repmgr service unpause`). Use `serial: 1` to restart one node at a time.
 A custom `calopsys_postgresql_config_template` must add `repmgr` to `shared_preload_libraries` itself. When `calopsys_postgresql_restart_on_change` is `false`, the administrator must restart PostgreSQL before `repmgrd` can start.
-A change of `repmgr.conf` reloads `repmgrd`. The `failover` value must be the same on all nodes. The role checks this.
+A change of `repmgr.conf` reloads `repmgrd`. The `failover` value must be the same on all nodes. The role checks the value of the nodes in the run and the inventory value of the other nodes.
 When the administrator sets the variable back to `manual`, the role stops and masks `repmgrd`.
 
 The role has these limits:

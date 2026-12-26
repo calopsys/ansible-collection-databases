@@ -1,7 +1,7 @@
 {{ ansible_managed | comment }}
 Host *
   KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512
-  HostKeyAlgorithms ecdsa-sha2-nistp384
+  HostKeyAlgorithms {{ calopsys_postgresql_repmgr_ssh_hostkey_algorithm }}
   PubkeyAcceptedAlgorithms ecdsa-sha2-nistp384
   IdentityFile ~/.ssh/id_ecdsa
   IdentitiesOnly yes

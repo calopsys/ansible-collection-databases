@@ -126,5 +126,5 @@ make build
 And then install it in an Ansible repo elsewhere :
 ```bash
 cd ~/bla
-ansible-galaxy collection install ~/git/ansible_collections/calopsys/databases/build/calopsys-databases-1.0.0.tar.gz -p ./collections
+ansible-galaxy collection install ~/git/ansible_collections/calopsys/databases/build/calopsys-databases-0.0.2.tar.gz -p ./collections
 ```

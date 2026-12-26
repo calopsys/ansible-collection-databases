@@ -12,7 +12,7 @@ homepage: https://www.calopsys.fr
 tags: ['linux', 'database', 'postgresql']
 
 # changeme
-version: 0.0.1
+version: 0.0.2
 description: Installs, manages and configures databases on Debian systems.
 dependencies:
   community.postgresql: ">=5.1.0,<6.0.0"

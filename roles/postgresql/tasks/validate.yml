@@ -48,18 +48,41 @@
   ansible.builtin.set_fact:
     calopsys_postgresql_repmgr_failover_effective: "{{ calopsys_postgresql_repmgr_failover }}"
 
-# Hosts outside the play or the limit have no effective value and are skipped.
+# Hosts outside the run have no effective value. The role reads their inventory value, as play vars are the same on every host.
 - name: "Assert the same repmgr failover value on every node."
   when: calopsys_postgresql_mode == 'repmgr'
+  vars:
+    node_hostvars: "{{ calopsys_postgresql_repmgr_nodes | map(attribute='name') | select('in', hostvars) | map('extract', hostvars) | list }}"
+    node_values: >-
+      {{ node_hostvars | selectattr('calopsys_postgresql_repmgr_failover_effective', 'defined') | map(attribute='calopsys_postgresql_repmgr_failover_effective') | list
+      + node_hostvars | rejectattr('calopsys_postgresql_repmgr_failover_effective', 'defined') | selectattr('calopsys_postgresql_repmgr_failover', 'defined')
+      | map(attribute='calopsys_postgresql_repmgr_failover') | list }}
   ansible.builtin.assert:
     that:
-      - >-
-        calopsys_postgresql_repmgr_nodes | map(attribute='name') | select('in', hostvars) | map('extract', hostvars)
-        | selectattr('calopsys_postgresql_repmgr_failover_effective', 'defined')
-        | map(attribute='calopsys_postgresql_repmgr_failover_effective')
-        | reject('equalto', calopsys_postgresql_repmgr_failover) | list | length == 0
+      - node_values | reject('equalto', calopsys_postgresql_repmgr_failover) | list | length == 0
     fail_msg: >-
       Every node of calopsys_postgresql_repmgr_nodes must use the same calopsys_postgresql_repmgr_failover value.
+    quiet: true
+
+- name: "Set the effective repmgr ssh host key type."
+  when: calopsys_postgresql_mode == 'repmgr'
+  ansible.builtin.set_fact:
+    calopsys_postgresql_repmgr_ssh_hostkey_type_effective: "{{ calopsys_postgresql_repmgr_ssh_hostkey_type }}"
+
+# Hosts outside the run have no effective value. The role reads their inventory value, as play vars are the same on every host.
+- name: "Assert the same repmgr ssh host key type on every node."
+  when: calopsys_postgresql_mode == 'repmgr'
+  vars:
+    node_hostvars: "{{ calopsys_postgresql_repmgr_nodes | map(attribute='name') | select('in', hostvars) | map('extract', hostvars) | list }}"
+    node_values: >-
+      {{ node_hostvars | selectattr('calopsys_postgresql_repmgr_ssh_hostkey_type_effective', 'defined') | map(attribute='calopsys_postgresql_repmgr_ssh_hostkey_type_effective') | list
+      + node_hostvars | rejectattr('calopsys_postgresql_repmgr_ssh_hostkey_type_effective', 'defined') | selectattr('calopsys_postgresql_repmgr_ssh_hostkey_type', 'defined')
+      | map(attribute='calopsys_postgresql_repmgr_ssh_hostkey_type') | list }}
+  ansible.builtin.assert:
+    that:
+      - node_values | reject('equalto', calopsys_postgresql_repmgr_ssh_hostkey_type) | list | length == 0
+    fail_msg: >-
+      Every node of calopsys_postgresql_repmgr_nodes must use the same calopsys_postgresql_repmgr_ssh_hostkey_type value.
     quiet: true
 
 - name: "Assert the repmgr automatic failover settings."

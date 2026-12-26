@@ -1,3 +1,14 @@
 ---
 ancestor: null
-releases: {}
+releases:
+  0.0.2:
+    changes:
+      major_changes:
+        - postgresql - added optional automatic failover with repmgrd (``calopsys_postgresql_repmgr_failover``).
+        - postgresql - added the ``calopsys_postgresql_repmgr_ssh_hostkey_type`` variable
+          (``ecdsa`` or ``ed25519``) to select the SSH host key type of the repmgr
+          nodes.
+        - postgresql - added the postgresql role.
+    fragments:
+      - postgresql_role.yml
+    release_date: '2026-12-26'

@@ -81,6 +81,13 @@ calopsys_postgresql_repmgr_config_template: repmgr.conf.j2
 # Clients must use a libpq multi-host connection with target_session_attrs=read-write.
 # The role does no fencing and manages no virtual IP address.
 calopsys_postgresql_repmgr_failover: manual
+# In repmgr mode, the type of the sshd host key that the postgres ssh client trusts.
+# ecdsa makes the role replace the ECDSA host key with a P-384 key when needed, and restart sshd.
+# ed25519 makes the role use the existing /etc/ssh/ssh_host_ed25519_key. The role never creates, replaces or deletes a host key, and never restarts sshd.
+# ed25519 works with a host certificate, because the client pins the plain ssh-ed25519 algorithm.
+# In both modes the postgres user key is ECDSA P-384, so sshd must accept ecdsa-sha2-nistp384 in PubkeyAcceptedAlgorithms.
+# The value must be the same on all nodes.
+calopsys_postgresql_repmgr_ssh_hostkey_type: ecdsa
 # The time in seconds that pgmanage init-standby waits for the standby to stream.
 calopsys_postgresql_repmgr_standby_wait_timeout: 600
 # In repmgr mode, the path of the pgmanage lifecycle script.

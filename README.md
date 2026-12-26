@@ -21,7 +21,7 @@ Create a `galaxy_requirements.yml` file:
 collections:
   - name: git@github.com:calopsys/ansible-collection-databases.git
     type: git
-    version: "1.0.0"
+    version: "0.0.2"
 ```
 
 Then run:

@@ -1,6 +1,6 @@
 <!-- BEGIN_ANSIBLE_DOCS -->
 # Ansible Role: calopsys.databases.postgresql
-Version: 0.0.1
+Version: 0.0.2
 This role installs, manages and configures PostgreSQL on Debian systems, as a standalone server or as a repmgr cluster.
 
 Tags: postgresql, database, repmgr, pgbackrest
@@ -57,6 +57,7 @@ Install and configure PostgreSQL on Debian systems, as a standalone server or as
 | calopsys_postgresql_repmgr_password | The password of the repmgr role. Required in repmgr mode. | str | no |  |
 | calopsys_postgresql_repmgr_config_template | Local path to the repmgr configuration template. | str | no | `repmgr.conf.j2` |
 | calopsys_postgresql_repmgr_failover | In repmgr mode, the failover mode. manual does not run repmgrd. An operator promotes a standby with pgmanage. automatic runs repmgrd on each registered node for automatic failover. automatic requires at least 3 nodes in calopsys_postgresql_repmgr_nodes. A node with never_primary counts, because it votes. automatic also requires at least 2 nodes that can become primary. Clients must use a libpq multi-host connection with target_session_attrs=read-write. The role does no fencing and manages no virtual IP address. | str | no | `manual` |
+| calopsys_postgresql_repmgr_ssh_hostkey_type | In repmgr mode, the type of the sshd host key that the postgres ssh client trusts. ecdsa makes the role replace the ECDSA host key with a P-384 key when needed, and restart sshd. ed25519 makes the role use the existing /etc/ssh/ssh_host_ed25519_key. The role never creates, replaces or deletes a host key, and never restarts sshd. ed25519 works with a host certificate, because the client pins the plain ssh-ed25519 algorithm. In both modes the postgres user key is ECDSA P-384, so sshd must accept ecdsa-sha2-nistp384 in PubkeyAcceptedAlgorithms. The value must be the same on all nodes. | str | no | `ecdsa` |
 | calopsys_postgresql_repmgr_standby_wait_timeout | The time in seconds that pgmanage init-standby waits for the standby to stream. | int | no | `600` |
 | calopsys_postgresql_pgmanage_path | In repmgr mode, the path of the pgmanage lifecycle script. | str | no | `/usr/local/sbin/pgmanage` |
 
@@ -147,6 +148,13 @@ Install and configure PostgreSQL on Debian systems, as a standalone server or as
 |---|
 | manual |
 | automatic |
+
+#### Choices for main > calopsys_postgresql_repmgr_ssh_hostkey_type
+
+|Choice|
+|---|
+| ecdsa |
+| ed25519 |
 
 ## Dependencies
 

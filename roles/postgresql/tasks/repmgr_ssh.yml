@@ -1,4 +1,10 @@
 ---
+- name: "Set the ssh host key to use."
+  ansible.builtin.set_fact:
+    calopsys_postgresql_repmgr_ssh_hostkey_path: "/etc/ssh/ssh_host_{{ calopsys_postgresql_repmgr_ssh_hostkey_type }}_key"
+    calopsys_postgresql_repmgr_ssh_hostkey_algorithm: >-
+      {{ 'ssh-ed25519' if calopsys_postgresql_repmgr_ssh_hostkey_type == 'ed25519' else 'ecdsa-sha2-nistp384' }}
+
 # Each node generates only its own key: on a node that did not run yet, the user module would create postgres before the package does.
 - name: "Generate the postgres ssh key."
   ansible.builtin.user:
@@ -71,6 +77,7 @@
 
 - name: "Read the state of the ssh ECDSA host key of every node."
   run_once: true
+  when: calopsys_postgresql_repmgr_ssh_hostkey_type == 'ecdsa'
   delegate_to: "{{ item }}"
   ansible.builtin.stat:
     path: "/etc/ssh/ssh_host_ecdsa_key"
@@ -78,21 +85,48 @@
   ignore_unreachable: true
   loop: "{{ calopsys_postgresql_repmgr_ssh_nodes | default([]) }}"
 
+- name: "Read the state of the ssh Ed25519 host key of every node."
+  run_once: true
+  delegate_to: "{{ item }}"
+  ansible.builtin.stat:
+    path: "/etc/ssh/ssh_host_ed25519_key.pub"
+  register: calopsys_postgresql_repmgr_ssh_ed25519_stat
+  ignore_unreachable: true
+  when: calopsys_postgresql_repmgr_ssh_hostkey_type == 'ed25519'
+  loop: "{{ calopsys_postgresql_repmgr_ssh_nodes | default([]) }}"
+
+- name: "Check that the ssh Ed25519 host key exists."
+  run_once: true
+  when:
+    - calopsys_postgresql_repmgr_ssh_hostkey_type == 'ed25519'
+    - item.stat is defined
+  ansible.builtin.assert:
+    that: item.stat.exists
+    fail_msg: >-
+      /etc/ssh/ssh_host_ed25519_key.pub does not exist on {{ item.item }}.
+      The role does not create an Ed25519 host key. Create it before the role runs.
+    quiet: true
+  loop: "{{ calopsys_postgresql_repmgr_ssh_ed25519_stat.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+
 - name: "Check that sshd accepts the repmgr ssh settings."
   run_once: true
   when: item.stdout_lines is defined
   ansible.builtin.assert:
     that:
-      - "'/etc/ssh/ssh_host_ecdsa_key' in calopsys_postgresql_repmgr_ssh_hostkeys_set"
-      - "'ecdsa-sha2-nistp384' in calopsys_postgresql_repmgr_ssh_hostkeyalgorithms"
+      - "calopsys_postgresql_repmgr_ssh_hostkey_path in calopsys_postgresql_repmgr_ssh_hostkeys_set"
+      - "calopsys_postgresql_repmgr_ssh_hostkey_algorithm in calopsys_postgresql_repmgr_ssh_hostkeyalgorithms"
+      # The postgres user key is ECDSA P-384 in both modes.
       - "'ecdsa-sha2-nistp384' in calopsys_postgresql_repmgr_ssh_pubkeyalgorithms"
       - >-
         calopsys_postgresql_repmgr_ssh_kexalgorithms
         | intersect(['mlkem768x25519-sha256', 'sntrup761x25519-sha512']) | length > 0
     fail_msg: >-
       The sshd configuration of {{ item.item }} does not match the repmgr ssh client.
-      sshd must use the host key /etc/ssh/ssh_host_ecdsa_key.
-      It must allow ecdsa-sha2-nistp384 in HostKeyAlgorithms and PubkeyAcceptedAlgorithms.
+      sshd must use the host key {{ calopsys_postgresql_repmgr_ssh_hostkey_path }}.
+      It must allow {{ calopsys_postgresql_repmgr_ssh_hostkey_algorithm }} in HostKeyAlgorithms.
+      It must allow ecdsa-sha2-nistp384 in PubkeyAcceptedAlgorithms.
       It must allow mlkem768x25519-sha256 or sntrup761x25519-sha512 in KexAlgorithms.
     quiet: true
   vars:
@@ -114,7 +148,9 @@
 
 - name: "Check that no other tool manages the ssh ECDSA host key."
   run_once: true
-  when: item.stat is defined
+  when:
+    - calopsys_postgresql_repmgr_ssh_hostkey_type == 'ecdsa'
+    - item.stat is defined
   ansible.builtin.assert:
     that: not (item.stat.islnk | default(false))
     fail_msg: "/etc/ssh/ssh_host_ecdsa_key is a symlink on {{ item.item }}. Another tool manages it."
@@ -125,6 +161,7 @@
 
 - name: "Read the size of the ssh ECDSA host key of every node."
   run_once: true
+  when: calopsys_postgresql_repmgr_ssh_hostkey_type == 'ecdsa'
   delegate_to: "{{ item }}"
   check_mode: false
   changed_when: false
@@ -136,16 +173,18 @@
 
 - name: "Set the list of nodes that need a new ssh ECDSA host key."
   run_once: true
+  when: calopsys_postgresql_repmgr_ssh_hostkey_type == 'ecdsa'
   ansible.builtin.set_fact:
     calopsys_postgresql_repmgr_ssh_hostkey_replace: >-
-      {{ calopsys_postgresql_repmgr_ssh_hostkey_info.results
+      {{ calopsys_postgresql_repmgr_ssh_hostkey_info.results | default([])
       | rejectattr('unreachable', 'defined')
       | rejectattr('stdout', 'match', '^384 ')
       | map(attribute='item') | list }}
 
-# NSA PP-26-4956 flags EdDSA and curves other than P-384 and P-521. sshd serves only one ECDSA host key, so the role replaces it.
+# In ecdsa mode, NSA PP-26-4956 flags curves other than P-384 and P-521. sshd serves only one ECDSA host key, so the role replaces it.
 - name: "Remove the old ssh ECDSA host keys."
   run_once: true
+  when: calopsys_postgresql_repmgr_ssh_hostkey_type == 'ecdsa'
   delegate_to: "{{ item.0 }}"
   ansible.builtin.file:
     path: "{{ item.1 }}"
@@ -159,6 +198,7 @@
 
 - name: "Generate the ssh ECDSA P-384 host keys."
   run_once: true
+  when: calopsys_postgresql_repmgr_ssh_hostkey_type == 'ecdsa'
   delegate_to: "{{ item }}"
   ansible.builtin.command: "ssh-keygen -q -t ecdsa -b 384 -N '' -C '' -f /etc/ssh/ssh_host_ecdsa_key"
   changed_when: true
@@ -168,6 +208,7 @@
 # A task, not a handler: a failed play must not lose the restart, because the next run sees a 384 bit key.
 - name: "Restart sshd after the host key change."
   run_once: true
+  when: calopsys_postgresql_repmgr_ssh_hostkey_type == 'ecdsa'
   delegate_to: "{{ item }}"
   ansible.builtin.systemd_service:
     name: "ssh"
@@ -192,7 +233,7 @@
   run_once: true
   delegate_to: "{{ item.name }}"
   ansible.builtin.slurp:
-    src: "/etc/ssh/ssh_host_ecdsa_key.pub"
+    src: "{{ calopsys_postgresql_repmgr_ssh_hostkey_path }}.pub"
   register: calopsys_postgresql_repmgr_ssh_hostkeys
   ignore_unreachable: true
   failed_when: false
